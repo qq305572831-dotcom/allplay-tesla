@@ -1,0 +1,63 @@
+name: Build allplay-tesla (2026.26.200.11)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            g++ cmake make pkg-config openssl curl binutils \
+            libssl-dev libbluetooth-dev libdbus-1-dev dbus-daemon \
+            libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev \
+            libexpat1-dev libcurl4-openssl-dev libva-dev libasound2-dev \
+            libopus-dev libcairo2-dev libx11-dev libxrender-dev libxcomposite-dev \
+            xauth xvfb xdotool python3 fonts-dejavu-core
+
+      - name: Prepare Qt 4.8.7 headers (Ubuntu 18.04 libqt4-dev)
+        run: |
+          set -e
+          debdir="$RUNNER_TEMP/qt4deb"
+          mkdir -p "$debdir" "$RUNNER_TEMP/qt4"
+          curl -fL --retry 3 -o "$debdir/libqt4-dev.deb" \
+            "http://archive.ubuntu.com/ubuntu/pool/universe/q/qt4-x11/libqt4-dev_4.8.7+dfsg-7ubuntu1_amd64.deb"
+          dpkg-deb -x "$debdir/libqt4-dev.deb" "$debdir/root"
+          incdir=$(find "$debdir/root/usr/include" -name QtCore -type d -printf '%h\n' | head -1)
+          test -n "$incdir"
+          cp -a "$incdir/." "$RUNNER_TEMP/qt4/"
+          test -f "$RUNNER_TEMP/qt4/QtCore/QObject"
+          grep -F 'QT_VERSION_STR "4.8.7"' "$RUNNER_TEMP/qt4/QtCore/qglobal.h"
+          echo "QT4_INCLUDE=$RUNNER_TEMP/qt4" >> "$GITHUB_ENV"
+
+      - name: Build bundled FFmpeg demuxers
+        run: ./scripts/build-ffmpeg.sh --native --jobs 4
+
+      - name: Build allplay-tesla
+        run: ./scripts/build.sh --native --jobs 4
+
+      - name: Package deploy tree
+        run: |
+          set -e
+          rm -rf dist/allplay-tesla
+          cmake --install build/release --prefix dist/allplay-tesla
+          test -x dist/allplay-tesla/restart_media.sh
+          test -x dist/allplay-tesla/bin/allplay-rootd
+          test -x dist/allplay-tesla/apps/AllPlayView/libAllPlayView.so
+          test -x dist/allplay-tesla/inject/allplay_sched4.so
+          tar -C dist -czf allplay-tesla-deploy.tar.gz allplay-tesla
+          ls -lh allplay-tesla-deploy.tar.gz
+          find dist/allplay-tesla -maxdepth 2 -type f | sort
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: allplay-tesla-deploy
+          path: allplay-tesla-deploy.tar.gz
+          retention-days: 7
